@@ -158,20 +158,38 @@ export function EditableTextCell({
                 clearTimeout(blurTimeoutRef.current)
               }
               
+              // Check immediately if clicking away (not on another editable cell)
+              const activeElement = document.activeElement
+              const currentElement = inputRef.current
+              
+              // Check if focus moved to another editable cell (has border-blue-500 class)
+              const isAnotherEditableCell = activeElement?.closest('.border-blue-500') !== null &&
+                                            activeElement !== currentElement
+              
+              // If clicking on another editable cell, use short delay
+              // If clicking away completely, save immediately
+              const delay = isAnotherEditableCell ? 100 : 0
+              
               blurTimeoutRef.current = setTimeout(async () => {
-                const activeElement = document.activeElement
-                const currentElement = inputRef.current
+                // Double-check active element after delay
+                const finalActiveElement = document.activeElement
                 
+                // If the element regained focus or moved to another editable cell, don't save
                 if (
-                  activeElement === currentElement ||
-                  activeElement?.tagName === 'INPUT' ||
-                  activeElement?.tagName === 'TEXTAREA' ||
-                  activeElement?.tagName === 'BUTTON'
+                  finalActiveElement === currentElement ||
+                  (finalActiveElement?.closest('.border-blue-500') !== null && finalActiveElement !== currentElement)
                 ) {
                   return
                 }
                 
                 if (!isEditing || !currentElement) {
+                  return
+                }
+                
+                // Only save if value actually changed
+                if (editValue === value) {
+                  // Still close the cell even if value didn't change
+                  onCancel()
                   return
                 }
                 
@@ -186,8 +204,11 @@ export function EditableTextCell({
                   } finally {
                     isSavingRef.current = false
                   }
+                } else {
+                  // Invalid IP - cancel and reset
+                  onCancel()
                 }
-              }, 150)
+              }, delay)
             }}
             onFocus={(e) => {
               if (blurTimeoutRef.current) {
@@ -267,18 +288,26 @@ export function EditableTextCell({
               clearTimeout(blurTimeoutRef.current)
             }
             
-            // Small delay to allow click events and focus changes to process first
+            // Check immediately if clicking away (not on another editable cell)
+            const activeElement = document.activeElement
+            const currentElement = textareaRef.current
+            
+            // Check if focus moved to another editable cell (has border-blue-500 class)
+            const isAnotherEditableCell = activeElement?.closest('.border-blue-500') !== null &&
+                                          activeElement !== currentElement
+            
+            // If clicking on another editable cell, use short delay
+            // If clicking away completely, save immediately
+            const delay = isAnotherEditableCell ? 100 : 0
+            
             blurTimeoutRef.current = setTimeout(async () => {
-              // Check if focus moved to another input/textarea or if element is still focused
-              const activeElement = document.activeElement
-              const currentElement = textareaRef.current
+              // Double-check active element after delay
+              const finalActiveElement = document.activeElement
               
-              // If the element is still focused, or focus moved to another form element, don't save
+              // If the element regained focus or moved to another editable cell, don't save
               if (
-                activeElement === currentElement ||
-                activeElement?.tagName === 'TEXTAREA' ||
-                activeElement?.tagName === 'INPUT' ||
-                activeElement?.tagName === 'BUTTON'
+                finalActiveElement === currentElement ||
+                (finalActiveElement?.closest('.border-blue-500') !== null && finalActiveElement !== currentElement)
               ) {
                 return
               }
@@ -288,13 +317,20 @@ export function EditableTextCell({
                 return
               }
               
+              // Only save if value actually changed
+              if (editValue === value) {
+                // Still close the cell even if value didn't change
+                onCancel()
+                return
+              }
+              
               isSavingRef.current = true
               try {
                 await onSave(editValue || null)
               } finally {
                 isSavingRef.current = false
               }
-            }, 150)
+            }, delay)
           }}
           onFocus={(e) => {
             // Clear any pending blur timeout when element regains focus
@@ -417,16 +453,26 @@ export function EditableDateCell({
             clearTimeout(blurTimeoutRef.current)
           }
           
+          // Check immediately if clicking away (not on another editable cell)
+          const activeElement = document.activeElement
+          const currentElement = inputRef.current
+          
+          // Check if focus moved to another editable cell (has border-blue-500 class)
+          const isAnotherEditableCell = activeElement?.closest('.border-blue-500') !== null &&
+                                        activeElement !== currentElement
+          
+          // If clicking on another editable cell, use short delay
+          // If clicking away completely, save immediately
+          const delay = isAnotherEditableCell ? 100 : 0
+          
           blurTimeoutRef.current = setTimeout(async () => {
-            const activeElement = document.activeElement
-            const currentElement = inputRef.current
+            // Double-check active element after delay
+            const finalActiveElement = document.activeElement
             
-            // If the element is still focused, or focus moved to another form element, don't save
+            // If the element regained focus or moved to another editable cell, don't save
             if (
-              activeElement === currentElement ||
-              activeElement?.tagName === 'INPUT' ||
-              activeElement?.tagName === 'TEXTAREA' ||
-              activeElement?.tagName === 'BUTTON'
+              finalActiveElement === currentElement ||
+              (finalActiveElement?.closest('.border-blue-500') !== null && finalActiveElement !== currentElement)
             ) {
               return
             }
@@ -436,13 +482,20 @@ export function EditableDateCell({
               return
             }
             
+            // Only save if value actually changed
+            if (editValue === value) {
+              // Still close the cell even if value didn't change
+              onCancel()
+              return
+            }
+            
             isSavingRef.current = true
             try {
               await onSave(editValue || null)
             } finally {
               isSavingRef.current = false
             }
-          }, 150)
+          }, delay)
         }}
         onFocus={(e) => {
           // Clear any pending blur timeout when element regains focus

@@ -1,7 +1,8 @@
 'use client'
 
-import { useMemo } from 'react'
+import { useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
+import { startTransition } from 'react'
 import Link from 'next/link'
 import { ColumnDef } from '@tanstack/react-table'
 import { Equipment } from '@/types/equipment'
@@ -27,16 +28,14 @@ export function useTableColumns({
   setEditingCell,
   setEditValue,
   isAdmin,
-  onViewDetails,
 }: UseTableColumnsProps) {
   const router = useRouter()
   
-  // Optimized hover-triggered prefetch per Next.js best practices
-  // Since we have loading.js, Next.js will prefetch the shell automatically
-  // We just need to trigger prefetch on hover for better UX
-  const handleMouseEnter = (id: string) => {
+  // Aggressively prefetch on hover for instant navigation - memoized
+  const handleMouseEnter = useCallback((id: string) => {
     router.prefetch(`/equipment/${id}`)
-  }
+  }, [router])
+  
   // Helper to create editable text column
   const createTextColumn = (
     accessorKey: keyof Equipment, 
@@ -84,7 +83,7 @@ export function useTableColumns({
     },
   })
 
-  // Helper to create editable date column
+  // Helper to create editable date column  
   const createDateColumn = (accessorKey: keyof Equipment, header: string, size: number = 150): ColumnDef<Equipment> => ({
     accessorKey,
     header,
@@ -147,17 +146,12 @@ export function useTableColumns({
         enableHiding: false,
         cell: ({ row }: any) => (
           <div className="flex items-center gap-2">
-            {onViewDetails && (
-              <Link
-                href={`/equipment/${row.original.id}`}
-                onMouseEnter={() => handleMouseEnter(row.original.id)}
-                onClick={(e) => {
-                  e.preventDefault()
-                  onViewDetails(row.original.id)
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-700 rounded-lg hover:bg-blue-100 text-sm font-medium transition-colors border border-blue-200"
-                prefetch={null}
-              >
+            <Link
+              href={`/equipment/${row.original.id}`}
+              onMouseEnter={() => handleMouseEnter(row.original.id)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-700 rounded-lg hover:bg-blue-100 text-sm font-medium transition-colors border border-blue-200"
+              prefetch={true}
+            >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path
                     strokeLinecap="round"
@@ -174,7 +168,6 @@ export function useTableColumns({
                 </svg>
                 Detalji
               </Link>
-            )}
             {isAdmin && (
               <button
                 onClick={() => onDelete(row.original.id)}
@@ -195,7 +188,7 @@ export function useTableColumns({
         ),
       },
     ],
-    [editingCell, editValue, onUpdate, onDelete, setEditingCell, setEditValue, isAdmin, onViewDetails]
+    [editingCell, editValue, onUpdate, onDelete, setEditingCell, setEditValue, isAdmin]
   )
 }
 

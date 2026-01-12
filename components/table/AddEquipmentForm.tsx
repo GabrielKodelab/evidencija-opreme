@@ -129,7 +129,7 @@ const IPAddressField = ({ label, field, placeholder, value, onChange }: IPAddres
   )
 }
 
-export function AddEquipmentForm({ newRow, setNewRow, onSave, onCancel }: AddEquipmentFormProps) {
+export const AddEquipmentForm = React.memo(function AddEquipmentForm({ newRow, setNewRow, onSave, onCancel }: AddEquipmentFormProps) {
   const handleTextareaChange = useCallback((field: keyof Equipment, value: string) => {
     setNewRow((prev) => ({ ...prev, [field]: value }))
   }, [setNewRow])
@@ -205,5 +205,5 @@ export function AddEquipmentForm({ newRow, setNewRow, onSave, onCancel }: AddEqu
       </div>
     </div>
   )
-}
+})
 

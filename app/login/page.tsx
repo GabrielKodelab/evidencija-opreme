@@ -30,8 +30,8 @@ export default function LoginPage() {
     try {
       await signIn(email, password)
       const redirect = searchParams.get('redirect') || '/'
+      // router.push will navigate and the page will load fresh with the new session
       router.push(redirect)
-      router.refresh()
     } catch (err: any) {
       setError(err.message || 'Greška pri prijavi')
     } finally {

@@ -1,10 +1,14 @@
 import { Suspense } from 'react'
 import { getEquipment } from '@/app/actions/equipment'
-import { getCurrentUser } from '@/app/actions/auth'
+import { createServerClient } from '@/lib/supabase-server'
 import EquipmentTableClient from '@/components/EquipmentTableClient'
 
-// Force dynamic rendering to always fetch fresh data
-export const dynamic = 'force-dynamic'
+// This page is a server component - data is fetched on the server
+// Only the interactive table is client-side
+
+// Use longer revalidation since we have client-side cache for instant updates
+// Server cache serves as backup, client cache provides instant navigation
+export const revalidate = 300 // Revalidate every 5 minutes (client cache handles instant updates)
 
 function ErrorDisplay({ error }: { error: string }) {
   return (
@@ -33,11 +37,26 @@ function ErrorDisplay({ error }: { error: string }) {
 }
 
 // Separate user data fetching for parallel loading
+// Uses lightweight auth check - only gets role, not full user object
 async function UserData() {
-  const currentUser = await getCurrentUser()
-  const userRole = currentUser?.profile?.role || null
-  const userEmail = currentUser?.user?.email || null
-  return { userRole, userEmail }
+  const supabase = await createServerClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  
+  if (!user) {
+    return { userRole: null, userEmail: null }
+  }
+  
+  // Quick role lookup - single optimized query
+  const { data: profile } = await supabase
+    .from('user_profiles')
+    .select('role, email')
+    .eq('id', user.id)
+    .maybeSingle()
+  
+  return {
+    userRole: (profile?.role as 'admin' | 'user') || null,
+    userEmail: profile?.email || user.email || null,
+  }
 }
 
 // Separate equipment data fetching
@@ -71,7 +90,31 @@ export default function Home() {
   return (
     <main className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-slate-100">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <Suspense fallback={null}>
+        <Suspense fallback={
+          <div className="w-full space-y-6">
+            {/* Header Skeleton */}
+            <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 animate-pulse">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                <div>
+                  <div className="h-8 bg-slate-200 rounded w-64 mb-2"></div>
+                  <div className="h-4 bg-slate-200 rounded w-48"></div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="h-8 bg-slate-200 rounded w-32"></div>
+                  <div className="h-8 bg-slate-200 rounded w-24"></div>
+                </div>
+              </div>
+            </div>
+            {/* Table Skeleton */}
+            <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden animate-pulse">
+              <div className="p-6 space-y-4">
+                {[1, 2, 3, 4, 5].map((i) => (
+                  <div key={i} className="h-16 bg-slate-100 rounded"></div>
+                ))}
+              </div>
+            </div>
+          </div>
+        }>
           <TableData />
         </Suspense>
       </div>

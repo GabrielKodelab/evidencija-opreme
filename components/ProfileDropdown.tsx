@@ -1,7 +1,8 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback, memo } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { UserRole } from '@/app/actions/auth'
 
 interface ProfileDropdownProps {
@@ -10,21 +11,30 @@ interface ProfileDropdownProps {
   onLogout: () => void
 }
 
-export function ProfileDropdown({ userEmail, userRole, onLogout }: ProfileDropdownProps) {
+export const ProfileDropdown = memo(function ProfileDropdown({ userEmail, userRole, onLogout }: ProfileDropdownProps) {
+  const router = useRouter()
   const [showMenu, setShowMenu] = useState(false)
   const isAdmin = userRole === 'admin'
-
-  // Close dropdown when clicking outside
+  
+  // Prefetch admin page when menu opens (if admin) - memoized
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      const target = event.target as HTMLElement
-      if (showMenu && !target.closest('.profile-dropdown')) {
-        setShowMenu(false)
-      }
+    if (showMenu && isAdmin) {
+      router.prefetch('/admin')
     }
+  }, [showMenu, isAdmin, router])
+
+  // Close dropdown when clicking outside - memoized handler
+  const handleClickOutside = useCallback((event: MouseEvent) => {
+    const target = event.target as HTMLElement
+    if (showMenu && !target.closest('.profile-dropdown')) {
+      setShowMenu(false)
+    }
+  }, [showMenu])
+
+  useEffect(() => {
     document.addEventListener('mousedown', handleClickOutside)
     return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [showMenu])
+  }, [handleClickOutside])
 
   return (
     <div className="relative profile-dropdown">
@@ -53,10 +63,19 @@ export function ProfileDropdown({ userEmail, userRole, onLogout }: ProfileDropdo
       </button>
       {showMenu && (
         <div className="absolute right-0 mt-2 w-56 bg-white rounded-lg shadow-lg border border-slate-200 py-1 z-50">
+          <Link
+            href="/profile"
+            onClick={() => setShowMenu(false)}
+            prefetch={true}
+            className="block px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 transition-colors"
+          >
+            Moj profil
+          </Link>
           {isAdmin && (
             <Link
               href="/admin"
               onClick={() => setShowMenu(false)}
+              prefetch={true}
               className="block px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 transition-colors"
             >
               Upravljanje korisnicima
@@ -75,4 +94,4 @@ export function ProfileDropdown({ userEmail, userRole, onLogout }: ProfileDropdo
       )}
     </div>
   )
-}
+})

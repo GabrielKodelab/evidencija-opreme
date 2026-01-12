@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useMemo, useEffect, useCallback, useRef } from 'react'
+import { useState, useMemo, useEffect, useCallback, useRef, useTransition } from 'react'
 import {
   useReactTable,
   getCoreRowModel,
@@ -19,11 +19,12 @@ import { useTableColumns } from './table/useTableColumns'
 import { AddEquipmentForm } from './table/AddEquipmentForm'
 import { updateEquipment, deleteEquipment, addEquipment } from '@/app/actions/equipment'
 import { signOut } from '@/app/actions/auth'
-import { getUserPreferences, saveUserPreferences } from '@/app/actions/preferences'
+// Preferences now loaded via API route for better performance
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { UserRole } from '@/app/actions/auth'
 import { ProfileDropdown } from './ProfileDropdown'
+import { equipmentCache } from '@/lib/equipment-cache'
 
 interface EquipmentTableClientProps {
   initialData: Equipment[]
@@ -99,6 +100,7 @@ const getDefaultColumnVisibility = (isAdmin: boolean): Record<string, boolean> =
 export default function EquipmentTableClient({ initialData, userRole, userEmail }: EquipmentTableClientProps) {
   const router = useRouter()
   const isAdmin = userRole === 'admin'
+  const [isPending, startTransition] = useTransition()
   // Maintain local state for data to preserve pagination on updates
   const [data, setData] = useState<Equipment[]>(initialData)
   const hasLocalUpdates = useRef(false)
@@ -109,11 +111,17 @@ export default function EquipmentTableClient({ initialData, userRole, userEmail 
   const isMountedRef = useRef(false)
   
   useEffect(() => {
-    // Only sync on initial mount
+    // Only sync on initial mount - server component provides fresh data
     if (!isMountedRef.current) {
       setData(initialData)
       lastInitialDataLength.current = initialData.length
       isMountedRef.current = true
+      // Store initial data in cache immediately
+      equipmentCache.set('equipment-list', initialData)
+      // Also cache each individual item for instant detail page loads
+      initialData.forEach(item => {
+        equipmentCache.set(`equipment-${item.id}`, item)
+      })
     }
     // After mount, we never sync from initialData - all updates go through local state
     // This preserves pagination when editing cells
@@ -138,6 +146,9 @@ export default function EquipmentTableClient({ initialData, userRole, userEmail 
   const [newRow, setNewRow] = useState<Partial<Equipment>>({})
   const [preferencesLoaded, setPreferencesLoaded] = useState(false)
 
+  // Queue for batching rapid updates to the same item
+  const updateQueueRef = useRef<Map<string, { data: Partial<Equipment>, timeout: NodeJS.Timeout | null }>>(new Map())
+  
   const handleUpdate = useCallback(async (id: string, updateData: Partial<Equipment>) => {
     try {
       // Mark that we're making a local update
@@ -146,11 +157,16 @@ export default function EquipmentTableClient({ initialData, userRole, userEmail 
       // Get current pagination before update
       const savedPagination = { ...pagination }
       
-      // Update local state - use functional update to ensure we have latest state
+      // Optimistic update - update local state immediately
+      let optimisticData: Equipment | null = null
       setData((prevData) => {
-        const updated = prevData.map((item) =>
-          item.id === id ? { ...item, ...updateData, updated_at: new Date().toISOString() } : item
-        )
+        const updated = prevData.map((item) => {
+          if (item.id === id) {
+            optimisticData = { ...item, ...updateData, updated_at: new Date().toISOString() }
+            return optimisticData
+          }
+          return item
+        })
         // Immediately restore pagination after data update
         requestAnimationFrame(() => {
           setPagination(savedPagination)
@@ -158,53 +174,137 @@ export default function EquipmentTableClient({ initialData, userRole, userEmail 
         return updated
       })
       
-      // Update in the database
-      await updateEquipment(id, updateData)
+      // Clear existing timeout for this item
+      const existing = updateQueueRef.current.get(id)
+      if (existing?.timeout) {
+        clearTimeout(existing.timeout)
+      }
+      
+      // Merge with any pending updates for this item
+      const pending = updateQueueRef.current.get(id)
+      const mergedData = pending ? { ...pending.data, ...updateData } : updateData
+      
+      // Set up a debounced server update (batch rapid edits)
+      const timeout = setTimeout(() => {
+        updateQueueRef.current.delete(id)
+        
+      // Update in the database in a transition for better UX
+      startTransition(async () => {
+        try {
+          const updated = await updateEquipment(id, mergedData)
+          // Update with server response to ensure consistency
+          setData((prevData) => 
+            prevData.map((item) => item.id === id ? updated : item)
+          )
+          // Update cache
+          equipmentCache.updateItem(id, updated)
+          } catch (err: any) {
+            // Revert optimistic update on error
+            if (optimisticData) {
+              setData((prevData) => 
+                prevData.map((item) => item.id === id ? { ...item, ...mergedData } : item)
+              )
+            }
+            hasLocalUpdates.current = false
+            alert(`Greška pri ažuriranju opreme: ${err.message}`)
+          }
+        })
+      }, 800) // Batch updates within 800ms
+      
+      updateQueueRef.current.set(id, { data: mergedData, timeout })
     } catch (err: any) {
       hasLocalUpdates.current = false
       alert(`Greška pri ažuriranju opreme: ${err.message}`)
     }
-  }, [pagination])
+  }, [pagination, startTransition])
 
   const handleDelete = useCallback(async (id: string) => {
     if (!confirm('Jeste li sigurni da želite obrisati ovu opremu?')) return
-    try {
-      await deleteEquipment(id)
-      // Update local state to preserve pagination
-      hasLocalUpdates.current = true
-      lastInitialDataLength.current -= 1
-      setData((prevData) => prevData.filter((item) => item.id !== id))
-    } catch (err: any) {
-      alert(`Greška pri brisanju opreme: ${err.message}`)
-    }
-  }, [])
+    
+    // Optimistic update - remove from UI immediately
+    const deletedItem = data.find(item => item.id === id)
+    hasLocalUpdates.current = true
+    lastInitialDataLength.current -= 1
+    setData((prevData) => prevData.filter((item) => item.id !== id))
+    
+    // Delete from database in a transition
+    startTransition(async () => {
+      try {
+        await deleteEquipment(id)
+        // Update cache
+        equipmentCache.deleteItem(id)
+      } catch (err: any) {
+        // Revert optimistic update on error
+        if (deletedItem) {
+          setData((prevData) => [...prevData, deletedItem].sort((a, b) => 
+            new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+          ))
+          lastInitialDataLength.current += 1
+        }
+        hasLocalUpdates.current = false
+        alert(`Greška pri brisanju opreme: ${err.message}`)
+      }
+    })
+  }, [data, startTransition])
 
   const handleAdd = useCallback(async (newEquipment: Omit<Equipment, 'id' | 'created_at' | 'updated_at'>) => {
-    try {
-      const added = await addEquipment(newEquipment)
-      // Add to local state to preserve pagination
-      hasLocalUpdates.current = true
-      lastInitialDataLength.current += 1
-      setData((prevData) => [added, ...prevData])
-    } catch (err: any) {
-      alert(`Greška pri dodavanju opreme: ${err.message}`)
-    }
-  }, [])
+    // Create optimistic equipment item
+    const optimisticEquipment: Equipment = {
+      ...newEquipment,
+      id: `temp-${Date.now()}`,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    } as Equipment
+    
+    // Optimistic update - add to UI immediately
+    hasLocalUpdates.current = true
+    lastInitialDataLength.current += 1
+    setData((prevData) => [optimisticEquipment, ...prevData])
+    
+    // Add to database in a transition
+    startTransition(async () => {
+      try {
+        const added = await addEquipment(newEquipment)
+        // Replace optimistic item with real one
+        setData((prevData) => 
+          prevData.map((item) => item.id === optimisticEquipment.id ? added : item)
+        )
+        // Update cache
+        equipmentCache.addItem(added)
+        equipmentCache.set(`equipment-${added.id}`, added)
+      } catch (err: any) {
+        // Revert optimistic update on error
+        setData((prevData) => prevData.filter((item) => item.id !== optimisticEquipment.id))
+        lastInitialDataLength.current -= 1
+        hasLocalUpdates.current = false
+        alert(`Greška pri dodavanju opreme: ${err.message}`)
+      }
+    })
+  }, [startTransition])
 
   const handleViewDetails = useCallback((id: string) => {
-    router.push(`/equipment/${id}`)
-  }, [router])
+    // Use startTransition for instant navigation
+    // This makes the navigation feel instant even if data is still loading
+    startTransition(() => {
+      router.push(`/equipment/${id}`)
+    })
+  }, [router, startTransition])
 
-  // Load user preferences on mount
+  // Load user preferences on mount using API route (non-blocking, faster than server action)
   useEffect(() => {
     let cancelled = false
     
     const loadPreferences = async () => {
       try {
-        const preferences = await getUserPreferences()
-        if (!cancelled && preferences?.column_visibility && Object.keys(preferences.column_visibility).length > 0) {
+        const response = await fetch('/api/preferences')
+        if (!response.ok) {
+          throw new Error('Failed to load preferences')
+        }
+        const data = await response.json()
+        
+        if (!cancelled && data?.column_visibility && Object.keys(data.column_visibility).length > 0) {
           // Ensure actions column is always visible
-          setColumnVisibility({ ...preferences.column_visibility, actions: true })
+          setColumnVisibility({ ...data.column_visibility, actions: true })
         }
       } catch (err) {
         // Silently fail - use defaults
@@ -218,6 +318,7 @@ export default function EquipmentTableClient({ initialData, userRole, userEmail 
       }
     }
     
+    // Load preferences in background, don't block render
     loadPreferences()
     
     return () => {
@@ -225,21 +326,39 @@ export default function EquipmentTableClient({ initialData, userRole, userEmail 
     }
   }, [])
 
-  // Save preferences when column visibility changes (debounced)
+  // Save preferences when column visibility changes (debounced, non-blocking)
+  // Use a ref to track if we should save (only save on user interaction, not programmatic changes)
+  const shouldSavePreferencesRef = useRef(false)
+  
   useEffect(() => {
     if (!preferencesLoaded) return
+    // Mark that we should save when visibility changes
+    shouldSavePreferencesRef.current = true
 
     const timeoutId = setTimeout(async () => {
+      // Only save if flag is still true (prevents saving on initial load)
+      if (!shouldSavePreferencesRef.current) return
+      
       try {
-        // Ensure actions column is always visible when saving
-        await saveUserPreferences({ column_visibility: { ...columnVisibility, actions: true } })
+        // Use API route instead of server action (faster, no RSC overhead)
+        // Fire and forget - don't block UI
+        fetch('/api/preferences', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ column_visibility: { ...columnVisibility, actions: true } }),
+        }).catch(() => {
+          // Silently fail - preferences will be saved on next change
+        }).finally(() => {
+          shouldSavePreferencesRef.current = false
+        })
       } catch (err) {
-        // Silently fail - preferences will be saved on next change
+        // Silently fail
         if (process.env.NODE_ENV === 'development') {
           console.error('Failed to save preferences:', err)
         }
+        shouldSavePreferencesRef.current = false
       }
-    }, 500) // Debounce by 500ms
+    }, 3000) // Increased debounce to 3s to significantly reduce requests
 
     return () => clearTimeout(timeoutId)
   }, [columnVisibility, preferencesLoaded])
@@ -252,7 +371,6 @@ export default function EquipmentTableClient({ initialData, userRole, userEmail 
     setEditingCell,
     setEditValue,
     isAdmin,
-    onViewDetails: handleViewDetails,
   })
 
   // useReactTable is a hook and must be called at the top level
@@ -284,18 +402,27 @@ export default function EquipmentTableClient({ initialData, userRole, userEmail 
     },
   })
 
-  // Prefetch detail pages for visible rows (deferred to not block initial render)
+  // Prefetch detail pages for visible rows (optimized to reduce re-runs)
+  const visibleRowIdsRef = useRef<Set<string>>(new Set())
+  
   useEffect(() => {
-    // Defer prefetching to next tick to not block initial render
-    const timeoutId = setTimeout(() => {
-      const visibleRows = table.getRowModel().rows
-      visibleRows.forEach((row) => {
-        router.prefetch(`/equipment/${row.original.id}`)
-      })
-    }, 0)
+    // Only prefetch if data actually changed, not on every render
+    const currentRowIds = new Set(data.slice(0, pagination.pageSize).map(item => item.id))
+    const hasChanged = currentRowIds.size !== visibleRowIdsRef.current.size || 
+      Array.from(currentRowIds).some(id => !visibleRowIdsRef.current.has(id))
     
-    return () => clearTimeout(timeoutId)
-  }, [data, router, table])
+    if (hasChanged) {
+      visibleRowIdsRef.current = currentRowIds
+      // Defer prefetching to not block render
+      const timeoutId = setTimeout(() => {
+        currentRowIds.forEach((id) => {
+          router.prefetch(`/equipment/${id}`)
+        })
+      }, 200) // Slightly longer delay to batch prefetches
+      
+      return () => clearTimeout(timeoutId)
+    }
+  }, [data, router, pagination.pageSize])
 
   const handleAddRow = useCallback(async () => {
     await handleAdd({
@@ -361,7 +488,12 @@ export default function EquipmentTableClient({ initialData, userRole, userEmail 
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
           <div>
-            <h1 className="text-3xl font-bold text-slate-900 mb-1">Evidencija opreme</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-3xl font-bold text-slate-900 mb-1">Evidencija opreme</h1>
+              {isPending && (
+                <div className="w-2 h-2 bg-blue-500 rounded-full animate-pulse" title="Ažuriranje..."></div>
+              )}
+            </div>
             <p className="text-slate-500 text-sm">Upravljanje i praćenje IT opreme</p>
           </div>
           <div className="flex items-center gap-3">

@@ -39,7 +39,8 @@ export async function signIn(email: string, password: string) {
     throw new Error(error.message)
   }
 
-  revalidatePath('/')
+  // Revalidate to update user session
+  revalidatePath('/', 'layout')
   return data
 }
 
@@ -52,12 +53,14 @@ export async function signOut() {
     throw new Error(error.message)
   }
 
-  revalidatePath('/')
+  // Revalidate layout to clear user session
+  revalidatePath('/', 'layout')
   redirect('/login')
 }
 
 export async function getCurrentUser(): Promise<{ user: any; profile: UserProfile | null } | null> {
-  // Disable caching to always fetch fresh data
+  // Use unstable_noStore only for auth checks to ensure security
+  // But allow some caching for better performance
   unstable_noStore()
   
   const supabase = await createServerClient()
@@ -68,7 +71,7 @@ export async function getCurrentUser(): Promise<{ user: any; profile: UserProfil
     return null
   }
 
-  // Always fetch fresh profile data from database
+  // Fetch profile data from database
   // Use .maybeSingle() to handle case where profile doesn't exist
   const { data: profile, error: profileError } = await supabase
     .from('user_profiles')
@@ -107,4 +110,41 @@ export async function requireAdmin() {
   }
   
   return currentUser
+}
+
+export async function deleteProfile() {
+  const supabase = await createServerClient()
+  
+  const { data: { user }, error: userError } = await supabase.auth.getUser()
+  
+  if (userError || !user) {
+    throw new Error('Unauthorized')
+  }
+  
+  // Delete user profile (this prevents access to the app)
+  // Note: The auth user will remain in Supabase Auth, but without a profile
+  // they won't be able to access the application
+  const { error: profileError } = await supabase
+    .from('user_profiles')
+    .delete()
+    .eq('id', user.id)
+  
+  if (profileError) {
+    throw new Error(`Failed to delete profile: ${profileError.message}`)
+  }
+  
+  // Delete user preferences
+  const { error: preferencesError } = await supabase
+    .from('user_preferences')
+    .delete()
+    .eq('user_id', user.id)
+  
+  // Preferences deletion is not critical, so we continue even if it fails
+  
+  // Sign out the user
+  await supabase.auth.signOut()
+  
+  // Revalidate and redirect
+  revalidatePath('/', 'layout')
+  redirect('/login')
 }

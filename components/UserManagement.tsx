@@ -3,14 +3,12 @@
 import { useState } from 'react'
 import { updateUserRole } from '@/app/actions/admin'
 import { UserWithProfile } from '@/app/actions/admin'
-import { useRouter } from 'next/navigation'
 
 interface UserManagementProps {
   initialUsers: UserWithProfile[]
 }
 
 export default function UserManagement({ initialUsers }: UserManagementProps) {
-  const router = useRouter()
   const [users, setUsers] = useState(initialUsers)
   const [updating, setUpdating] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -21,11 +19,10 @@ export default function UserManagement({ initialUsers }: UserManagementProps) {
 
     try {
       await updateUserRole(userId, newRole)
-      // Update local state
+      // Update local state - no need to refresh, state is already updated
       setUsers(users.map(user => 
         user.id === userId ? { ...user, role: newRole } : user
       ))
-      router.refresh()
     } catch (err: any) {
       setError(err.message || 'Greška pri ažuriranju uloge')
     } finally {

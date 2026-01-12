@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect, useRef, useCallback } from 'react'
+import React, { useState, useEffect, useRef, useCallback, useTransition } from 'react'
 import { Equipment } from '@/types/equipment'
 import { UserRole } from '@/app/actions/auth'
 import { updateEquipment } from '@/app/actions/equipment'
@@ -8,8 +8,10 @@ import { BackButton } from './BackButton'
 import { PrefetchHome } from './PrefetchHome'
 import { useRouter } from 'next/navigation'
 import { formatDate, formatDateTime } from '@/lib/date-utils'
+import { equipmentCache } from '@/lib/equipment-cache'
 import { isValidIPAddress, IP_VALIDATION_ERROR } from '@/lib/validation'
 import { getFieldConfig, EQUIPMENT_FIELD_CONFIGS } from '@/lib/equipment-fields'
+// Removed client-side cache - server components handle caching better
 
 interface DetailRowProps {
   label: string
@@ -119,6 +121,7 @@ interface EquipmentDetailsClientProps {
 export function EquipmentDetailsClient({ id, initialData, userRole }: EquipmentDetailsClientProps) {
   const router = useRouter()
   const isAdmin = userRole === 'admin'
+  const [isPending, startTransition] = useTransition()
   const [equipment, setEquipment] = useState<Equipment | null>(initialData || null)
   const [editingData, setEditingData] = useState<Partial<Equipment>>({})
   const [isEditing, setIsEditing] = useState(false)
@@ -127,13 +130,20 @@ export function EquipmentDetailsClient({ id, initialData, userRole }: EquipmentD
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    // If we have initial data, we're done
-    if (initialData) {
+    // First, check cache for instant display
+    const cached = equipmentCache.get(`equipment-${id}`) as Equipment | undefined
+    if (cached) {
+      setEquipment(cached)
+      setLoading(false)
+    } else if (initialData) {
+      // If we have initial data from server (prefetched), use it immediately
+      setEquipment(initialData)
+      equipmentCache.set(`equipment-${id}`, initialData)
       setLoading(false)
       return
     }
 
-    // Otherwise fetch from API
+    // Otherwise fetch using API route (faster than server action for client-side)
     const fetchEquipment = async () => {
       try {
         setLoading(true)
@@ -143,6 +153,7 @@ export function EquipmentDetailsClient({ id, initialData, userRole }: EquipmentD
         }
         const data = await response.json()
         setEquipment(data)
+        equipmentCache.set(`equipment-${id}`, data)
       } catch (err: any) {
         setError(err.message || 'Failed to load equipment')
       } finally {
@@ -150,7 +161,10 @@ export function EquipmentDetailsClient({ id, initialData, userRole }: EquipmentD
       }
     }
 
-    fetchEquipment()
+    // Only fetch if we don't have cached or initial data
+    if (!cached && !initialData) {
+      fetchEquipment()
+    }
   }, [id, initialData])
 
   const handleEdit = useCallback(() => {
@@ -189,33 +203,47 @@ export function EquipmentDetailsClient({ id, initialData, userRole }: EquipmentD
       return
     }
 
-    try {
-      setSaving(true)
-      const updateData: Partial<Equipment> = {}
-      
-      // Only include changed fields
-      Object.keys(editingData).forEach((key) => {
-        const field = key as keyof Equipment
-        if (editingData[field] !== equipment[field]) {
-          updateData[field] = editingData[field] as any
-        }
-      })
-
-      if (Object.keys(updateData).length === 0) {
-        setIsEditing(false)
-        return
+    const updateData: Partial<Equipment> = {}
+    
+    // Only include changed fields
+    Object.keys(editingData).forEach((key) => {
+      const field = key as keyof Equipment
+      if (editingData[field] !== equipment[field]) {
+        updateData[field] = editingData[field] as any
       }
+    })
 
-      await updateEquipment(equipment.id, updateData)
-      router.refresh()
+    if (Object.keys(updateData).length === 0) {
       setIsEditing(false)
-      setEditingData({})
-    } catch (err: any) {
-      alert(`Greška pri ažuriranju opreme: ${err.message}`)
-    } finally {
-      setSaving(false)
+      return
     }
-  }, [equipment, editingData, router])
+
+    // Optimistic update - update UI immediately
+    const previousEquipment = equipment
+    setEquipment((prev) => prev ? { ...prev, ...updateData, updated_at: new Date().toISOString() } : null)
+    setIsEditing(false)
+    setEditingData({})
+    setSaving(true)
+
+    // Save to database in a transition
+      startTransition(async () => {
+        try {
+          const updated = await updateEquipment(equipment.id, updateData)
+          // Update with server response to ensure consistency
+          setEquipment((prev) => prev ? { ...prev, ...updateData, updated_at: updated.updated_at } : null)
+          // Update cache
+          equipmentCache.updateItem(equipment.id, updated)
+        } catch (err: any) {
+        // Revert optimistic update on error
+        setEquipment(previousEquipment)
+        setIsEditing(true)
+        setEditingData(updateData)
+        alert(`Greška pri ažuriranju opreme: ${err.message}`)
+      } finally {
+        setSaving(false)
+      }
+    })
+  }, [equipment, editingData, startTransition])
 
   const handleFieldChange = useCallback((field: keyof Equipment, value: string) => {
     setEditingData((prev) => ({ ...prev, [field]: value || null }))

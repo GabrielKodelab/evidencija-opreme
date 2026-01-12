@@ -6,10 +6,13 @@ import { revalidatePath } from 'next/cache'
 import { requireAuth, requireAdmin } from './auth'
 
 export async function getEquipment(): Promise<Equipment[]> {
-  // All authenticated users can read equipment
-  await requireAuth()
-  
+  // Lightweight auth check - just verify user exists, don't fetch full profile
   const supabase = await createServerClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) {
+    throw new Error('Unauthorized')
+  }
+  
   const { data, error } = await supabase
     .from('equipment')
     .select('*')
@@ -23,10 +26,13 @@ export async function getEquipment(): Promise<Equipment[]> {
 }
 
 export async function getEquipmentById(id: string): Promise<Equipment | null> {
-  // All authenticated users can read equipment
-  await requireAuth()
-  
+  // Lightweight auth check - just verify user exists
   const supabase = await createServerClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) {
+    throw new Error('Unauthorized')
+  }
+  
   const { data, error } = await supabase
     .from('equipment')
     .select('*')
@@ -41,10 +47,25 @@ export async function getEquipmentById(id: string): Promise<Equipment | null> {
 }
 
 export async function updateEquipment(id: string, data: Partial<Equipment>): Promise<Equipment> {
-  // Only admins can update equipment
-  await requireAdmin()
-  
+  // Lightweight admin check - only check role, not full user object
   const supabase = await createServerClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) {
+    throw new Error('Unauthorized')
+  }
+  
+  // Quick role check - single query
+  const { data: profile } = await supabase
+    .from('user_profiles')
+    .select('role')
+    .eq('id', user.id)
+    .maybeSingle()
+  
+  if (profile?.role !== 'admin') {
+    throw new Error('Unauthorized: Admin access required')
+  }
+  
+  const supabase2 = await createServerClient()
   const { data: updated, error } = await supabase
     .from('equipment')
     .update({ ...data, updated_at: new Date().toISOString() })
@@ -56,30 +77,65 @@ export async function updateEquipment(id: string, data: Partial<Equipment>): Pro
     throw new Error(`Failed to update equipment: ${error.message}`)
   }
 
-  // Don't revalidate - we update local state in the component to preserve pagination
-  // revalidatePath('/')
+  // Don't revalidate - client cache handles updates instantly
+  // Server cache will update on next request (within 5 min revalidation window)
+  // This prevents blocking server renders
+  // revalidatePath(`/equipment/${id}`, 'page') // Removed - client cache handles this
   return updated
 }
 
 export async function deleteEquipment(id: string): Promise<void> {
-  // Only admins can delete equipment
-  await requireAdmin()
-  
+  // Lightweight admin check
   const supabase = await createServerClient()
-  const { error } = await supabase.from('equipment').delete().eq('id', id)
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) {
+    throw new Error('Unauthorized')
+  }
+  
+  const { data: profile } = await supabase
+    .from('user_profiles')
+    .select('role')
+    .eq('id', user.id)
+    .maybeSingle()
+  
+  if (profile?.role !== 'admin') {
+    throw new Error('Unauthorized: Admin access required')
+  }
+  
+  const { error } = await supabase
+    .from('equipment')
+    .delete()
+    .eq('id', id)
 
   if (error) {
     throw new Error(`Failed to delete equipment: ${error.message}`)
   }
 
-  revalidatePath('/')
+  // Don't revalidate - client cache handles updates instantly
+  // Server cache will update on next request (within 5 min revalidation window)
+  // This prevents blocking server renders
+  // revalidatePath('/', 'page') // Removed - client cache handles this
+  // revalidatePath(`/equipment/${id}`, 'page') // Removed - client cache handles this
 }
 
 export async function addEquipment(data: Omit<Equipment, 'id' | 'created_at' | 'updated_at'>): Promise<Equipment> {
-  // Only admins can add equipment
-  await requireAdmin()
-  
+  // Lightweight admin check
   const supabase = await createServerClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) {
+    throw new Error('Unauthorized')
+  }
+  
+  const { data: profile } = await supabase
+    .from('user_profiles')
+    .select('role')
+    .eq('id', user.id)
+    .maybeSingle()
+  
+  if (profile?.role !== 'admin') {
+    throw new Error('Unauthorized: Admin access required')
+  }
+  
   const { data: newEquipment, error } = await supabase
     .from('equipment')
     .insert([data])
@@ -90,7 +146,10 @@ export async function addEquipment(data: Omit<Equipment, 'id' | 'created_at' | '
     throw new Error(`Failed to add equipment: ${error.message}`)
   }
 
-  revalidatePath('/')
+  // Don't revalidate - client cache handles updates instantly
+  // Server cache will update on next request (within 5 min revalidation window)
+  // This prevents blocking server renders
+  // revalidatePath('/', 'page') // Removed - client cache handles this
   return newEquipment
 }
 

@@ -1,8 +1,6 @@
 'use server'
 
 import { createServerClient } from '@/lib/supabase-server'
-import { requireAdmin } from './auth'
-import { revalidatePath } from 'next/cache'
 
 export interface UserWithProfile {
   id: string
@@ -12,10 +10,22 @@ export interface UserWithProfile {
 }
 
 export async function getAllUsers(): Promise<UserWithProfile[]> {
-  // Only admins can view all users
-  await requireAdmin()
-  
+  // Lightweight admin check
   const supabase = await createServerClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) {
+    throw new Error('Unauthorized')
+  }
+  
+  const { data: profile } = await supabase
+    .from('user_profiles')
+    .select('role')
+    .eq('id', user.id)
+    .maybeSingle()
+  
+  if (profile?.role !== 'admin') {
+    throw new Error('Unauthorized: Admin access required')
+  }
   
   const { data, error } = await supabase
     .from('user_profiles')
@@ -30,16 +40,27 @@ export async function getAllUsers(): Promise<UserWithProfile[]> {
 }
 
 export async function updateUserRole(userId: string, newRole: 'admin' | 'user'): Promise<void> {
-  // Only admins can update user roles
-  await requireAdmin()
-  
-  // Prevent admins from removing their own admin role
-  const currentUser = await requireAdmin()
-  if (currentUser.user.id === userId && newRole === 'user') {
-    throw new Error('You cannot remove your own admin role')
+  // Lightweight admin check
+  const supabase = await createServerClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) {
+    throw new Error('Unauthorized')
   }
   
-  const supabase = await createServerClient()
+  const { data: profile } = await supabase
+    .from('user_profiles')
+    .select('role')
+    .eq('id', user.id)
+    .maybeSingle()
+  
+  if (profile?.role !== 'admin') {
+    throw new Error('Unauthorized: Admin access required')
+  }
+  
+  // Prevent admins from removing their own admin role
+  if (user.id === userId && newRole === 'user') {
+    throw new Error('You cannot remove your own admin role')
+  }
   
   const { error } = await supabase
     .from('user_profiles')
@@ -50,7 +71,8 @@ export async function updateUserRole(userId: string, newRole: 'admin' | 'user'):
     throw new Error(`Failed to update user role: ${error.message}`)
   }
 
-  revalidatePath('/admin')
-  revalidatePath('/') // Also revalidate the home page so user role updates are reflected
+  // Don't revalidate - client handles updates instantly
+  // Server cache will update on next request (within 5 min revalidation window)
+  // revalidatePath('/admin', 'page') // Removed - client handles this
 }
 
